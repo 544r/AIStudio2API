@@ -2993,6 +2993,8 @@ func (service *trackedService) forwardEvents(
 			}
 			state = "completed"
 			terminal = true
+			// 外层在此持有租约，内层 Generate 因上下文中的租约而不自行计数，成功生成在本层记入换号策略
+			service.pool.RecordRoutingTurn(serving.Load().Account().ID, requestedModelID)
 		}
 		if terminal {
 			stall = nil
