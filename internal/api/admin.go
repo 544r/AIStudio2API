@@ -67,6 +67,7 @@ type InvalidConfigValue struct {
 
 // AdminLog 表示管理页面展示的一条运行日志
 type AdminLog struct {
+	Seq     uint64      `json:"seq,omitempty"`
 	Time    time.Time   `json:"time"`
 	Level   string      `json:"level"`
 	Source  string      `json:"source"`
@@ -330,6 +331,7 @@ type RuntimeConfig struct {
 	MaxAccountSwitches        int                  `json:"max_account_switches"`
 	UpstreamChannels          []string             `json:"upstream_channels"`
 	ModelMapping              string               `json:"model_mapping"`
+	ModelAllowlist            string               `json:"model_allowlist"`
 	ModelChannels             string               `json:"model_channels"`
 	ModelAccounts             string               `json:"model_accounts"`
 	APIKeyAccounts            string               `json:"api_key_accounts"`
@@ -616,10 +618,17 @@ func (s *server) handleAdminEvents(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	tasks := s.accountTasks.subscribe(r.Context())
+	heartbeat := time.NewTicker(15 * time.Second)
+	defer heartbeat.Stop()
 	for {
 		select {
 		case <-r.Context().Done():
 			return
+		case <-heartbeat.C:
+			// 发送带类型的心跳事件，让浏览器 EventSource 的 onmessage 能收到并判断连接存活
+			if err := writeSSE(w, "", AdminEvent{Type: "ping", Data: time.Now().UTC().Format(time.RFC3339)}); err != nil {
+				return
+			}
 		case event, ok := <-events:
 			if !ok {
 				return

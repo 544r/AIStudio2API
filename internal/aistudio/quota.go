@@ -29,7 +29,8 @@ var quotaCooldownKinds = []string{"短期限额", "分钟限额", DailyLimitKind
 
 // quotaCooldownReason 判断冷却原因是否来自上游 429 额度限制
 func quotaCooldownReason(reason string) bool {
-	return slices.ContainsFunc(quotaCooldownKinds, func(kind string) bool { return strings.HasPrefix(reason, kind+": ") })
+	return slices.ContainsFunc(quotaCooldownKinds, func(kind string) bool { return strings.HasPrefix(reason, kind+": ") }) ||
+		strings.HasPrefix(reason, OverloadKind+": ")
 }
 
 // planLimitBackoff 为没有恢复时间的套餐限额与短期限额按连续次数递增的冷却时长
@@ -55,17 +56,51 @@ func (c CooldownState) Active(now time.Time) bool {
 	return !c.Until.IsZero() && now.Before(c.Until)
 }
 
-// QuotaCooldown 表示上游额度限制对应的调度冷却
-type QuotaCooldown struct {
-	Until    time.Time
-	Global   bool
-	Kind     string
-	Reason   string
-	Escalate bool
+// OverloadKind 是上游 503 服务过载冷却的类型名，也是其冷却原因的前缀
+const OverloadKind = "服务过载"
+
+// OverloadMaxRetries 是单次请求遇到 503 后最多换号重试的次数，避免遍历全池放大上游过载
+const OverloadMaxRetries = 1
+
+// OverloadCooldown 判断错误是否为上游 503 服务过载/不可用；是则给出额度类冷却（默认 1 分钟起、连续过载递增，上游给出 Retry-After 时优先），
+// 让 503 记录额度冷却而不是立即无冷却换号遍历所有账户。
+func OverloadCooldown(err error, now time.Time) (QuotaCooldown, bool) {
+	var rpcError *RPCError
+	if !errors.As(err, &rpcError) || rpcError.StatusCode != http.StatusServiceUnavailable && rpcError.Code != 14 {
+		return QuotaCooldown{}, false
+	}
+	until := now.Add(planLimitBackoff[0])
+	if rpcError.RetryDelay > 0 {
+		until = now.Add(rpcError.RetryDelay)
+	}
+	minBackoff := time.Duration(0)
+	if rpcError.RetryDelay > 0 {
+		minBackoff = rpcError.RetryDelay
+	}
+	return QuotaCooldown{
+		Until:      until,
+		Kind:       OverloadKind,
+		Reason:     OverloadKind + ": " + err.Error(),
+		Escalate:   true,
+		MinBackoff: minBackoff,
+	}, true
 }
 
-// QuotaCooldownForError 解析上游分钟或每日额度限制
+// QuotaCooldown 表示上游额度限制对应的调度冷却
+type QuotaCooldown struct {
+	Until      time.Time
+	Global     bool
+	Kind       string
+	Reason     string
+	Escalate   bool
+	MinBackoff time.Duration
+}
+
+// QuotaCooldownForError 解析上游额度限制与服务过载（429 与 503）
 func QuotaCooldownForError(err error, now time.Time) (QuotaCooldown, bool) {
+	if cooldown, ok := OverloadCooldown(err, now); ok {
+		return cooldown, true
+	}
 	var rpcError *RPCError
 	if !errors.As(err, &rpcError) || rpcError.StatusCode != http.StatusTooManyRequests {
 		return QuotaCooldown{}, false

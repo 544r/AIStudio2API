@@ -113,7 +113,7 @@ func Open(path string, log Logger) (*Store, error) {
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return nil, err
 	}
-	db, err := sqlitedb.Open(path, schema)
+	db, err := sqlitedb.Open(path, schema+quotaAttemptSchema)
 	if err != nil {
 		return nil, fmt.Errorf("初始化请求账本: %w", err)
 	}
@@ -121,6 +121,9 @@ func Open(path string, log Logger) (*Store, error) {
 	store := &Store{db: db, writes: make(chan write, queueLimit), done: make(chan struct{}), log: log}
 	if err := store.alignDays(); err != nil {
 		return nil, errors.Join(fmt.Errorf("重建本地日汇总: %w", err), db.Close())
+	}
+	if err := store.backfillAttemptsOnce(); err != nil {
+		store.log("WARN", "尝试级用量回填失败", "error", err)
 	}
 	go store.run()
 	return store, nil
@@ -294,6 +297,11 @@ func (store *Store) write(batch []write) (err error) {
 				collect(days, keyOf(day, value), value)
 			}
 		}
+		if row := item.row; row != nil {
+			if err := writeAttemptRollups(tx, *row); err != nil {
+				return err
+			}
+		}
 		if body := item.body; body != nil {
 			bodies = true
 			request, err := compress(body.Request)
@@ -367,6 +375,8 @@ func (store *Store) prune() {
 	_, requestsErr := store.db.Exec(`DELETE FROM requests WHERE time < ?`, hour)
 	_, hoursErr := store.db.Exec(`DELETE FROM hours WHERE start < ?`, hour)
 	_, daysErr := store.db.Exec(`DELETE FROM days WHERE start < ?`, day)
+	_, _ = store.db.Exec(`DELETE FROM attempt_rollups WHERE bucket < ?`, floorDiv(hour, attemptBucketMS)*attemptBucketMS)
+	_, _ = store.db.Exec(`DELETE FROM attempt_records WHERE time < ?`, time.Now().Add(-quotaDetailRetention).UnixMilli())
 	reclaimErr := sqlitedb.Reclaim(context.Background(), store.db)
 	if err := errors.Join(requestsErr, hoursErr, daysErr, reclaimErr); err != nil {
 		store.log("ERROR", "请求账本清理失败", "error", err)

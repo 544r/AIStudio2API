@@ -1171,6 +1171,7 @@ func (admin *runtimeAdmin) UpdateRuntimeConfig(_ context.Context, value api.Runt
 		MaxAccountSwitches:     value.MaxAccountSwitches,
 		UpstreamChannels:       value.UpstreamChannels,
 		ModelMapping:           strings.TrimSpace(value.ModelMapping),
+		ModelAllowlist:         strings.TrimSpace(value.ModelAllowlist),
 		ModelChannels:          strings.TrimSpace(value.ModelChannels),
 		ModelAccounts:          strings.TrimSpace(value.ModelAccounts),
 		APIKeyAccounts:         strings.TrimSpace(value.APIKeyAccounts),
@@ -1189,6 +1190,9 @@ func (admin *runtimeAdmin) UpdateRuntimeConfig(_ context.Context, value api.Runt
 	admin.pool.SetAccountOrder(accountOrder(cfg.AccountOrder))
 	admin.pool.SetModelChannels(modelChannels(cfg.ModelChannels))
 	admin.pool.SetModelAccounts(modelAccounts(cfg.ModelAccounts))
+	if err := admin.service.SetModelCatalogFilter(cfg.ModelAllowlist, cfg.ModelMapping); err != nil {
+		return api.RuntimeConfig{}, invalidConfigError(err)
+	}
 	admin.requests.log("service", "INFO", "服务配置已保存")
 	models, _ := admin.CatalogModels(context.Background())
 	admin.requests.publish(api.AdminEvent{Type: "models", Data: map[string]any{"models": models}})
@@ -1491,6 +1495,7 @@ func runtimeConfigDTO(cfg config.Config) api.RuntimeConfig {
 		MaxAccountSwitches:     cfg.MaxAccountSwitches,
 		UpstreamChannels:       cfg.UpstreamChannels,
 		ModelMapping:           cfg.ModelMapping,
+		ModelAllowlist:         cfg.ModelAllowlist,
 		ModelChannels:          cfg.ModelChannels,
 		ModelAccounts:          cfg.ModelAccounts,
 		APIKeyAccounts:         cfg.APIKeyAccounts,

@@ -11,6 +11,7 @@ import RangePicker from './usage/RangePicker.vue'
 import RankingTable from './usage/RankingTable.vue'
 import RecordsTable from './usage/RecordsTable.vue'
 import RefreshButton from './usage/RefreshButton.vue'
+import QuotaMatrix from './usage/QuotaMatrix.vue'
 import UsageCharts from './usage/UsageCharts.vue'
 import { usageClock, useUsageFormat } from './usage/format'
 import { readPreference, writePreference } from '@/preference'
@@ -499,6 +500,7 @@ const statusOptions = computed(() =>
 
       <template v-else-if="report !== null">
         <div class="space-y-4" :aria-busy="loading">
+          <QuotaMatrix />
           <div
             v-if="report.totals.requests === 0"
             class="flex flex-col items-center justify-center rounded-lg border border-dashed border-line px-6 py-20 text-center"

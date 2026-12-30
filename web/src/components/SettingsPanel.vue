@@ -102,6 +102,7 @@ const sections: {
     icon: 'boxes',
     fields: [
       'model_mapping',
+      'model_allowlist',
       'model_channels',
       'nonstream_keepalive',
       'fake_stream',
@@ -963,7 +964,7 @@ async function saveConfig(): Promise<void> {
               group-id="setting-model-mapping"
               wide
               :description="t('settings.modelMappingHelp')"
-              effect="service"
+              effect="immediate"
               :changed="changedFields.has('model_mapping')"
               :env="environmentKey('model_mapping')"
             >

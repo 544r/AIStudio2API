@@ -47,6 +47,7 @@ var configKeys = [...]string{
 	"MAX_ACCOUNT_SWITCHES",
 	"UPSTREAM_CHANNELS",
 	"MODEL_MAPPING",
+	"MODEL_ALLOWLIST",
 	"MODEL_CHANNELS",
 	"MODEL_ACCOUNTS",
 	"WAA_BACKEND",
@@ -147,12 +148,13 @@ type Config struct {
 	WarmStartupConcurrency int
 	PerAccountConcurrency  int
 	RoutingStrategy        string
-	// RoutingSwitchTurns 是 switch-after 策略下同一模型成功生成多少条后换下一个账户
+	// RoutingSwitchTurns 是 switch-after 策略下同一模型分配多少条请求后换下一个账户
 	RoutingSwitchTurns int
 	AccountOrder       string
 	MaxAccountSwitches int
 	UpstreamChannels   []string
 	ModelMapping       string
+	ModelAllowlist     string
 	ModelChannels      string
 	ModelAccounts      string
 	WAABackend         string
@@ -264,6 +266,7 @@ var configSetters = map[string]func(*Config, string) error{
 	"ROUTING_STRATEGY":         textSetter(func(c *Config) *string { return &c.RoutingStrategy }, strings.TrimSpace),
 	"ACCOUNT_ORDER":            textSetter(func(c *Config) *string { return &c.AccountOrder }, strings.TrimSpace),
 	"MODEL_MAPPING":            textSetter(func(c *Config) *string { return &c.ModelMapping }, strings.TrimSpace),
+	"MODEL_ALLOWLIST":          textSetter(func(c *Config) *string { return &c.ModelAllowlist }, strings.TrimSpace),
 	"MODEL_CHANNELS":           textSetter(func(c *Config) *string { return &c.ModelChannels }, strings.TrimSpace),
 	"MODEL_ACCOUNTS":           textSetter(func(c *Config) *string { return &c.ModelAccounts }, strings.TrimSpace),
 	"API_KEY_ACCOUNTS":         textSetter(func(c *Config) *string { return &c.APIKeyAccounts }, strings.TrimSpace),
@@ -644,6 +647,7 @@ func (c Config) envValues() map[string]string {
 		"MAX_ACCOUNT_SWITCHES":     strconv.Itoa(c.MaxAccountSwitches),
 		"UPSTREAM_CHANNELS":        strings.Join(c.UpstreamChannels, ","),
 		"MODEL_MAPPING":            c.ModelMapping,
+		"MODEL_ALLOWLIST":          c.ModelAllowlist,
 		"MODEL_CHANNELS":           c.ModelChannels,
 		"MODEL_ACCOUNTS":           c.ModelAccounts,
 		"API_KEY_ACCOUNTS":         c.APIKeyAccounts,

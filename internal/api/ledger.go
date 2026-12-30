@@ -34,6 +34,7 @@ type RequestLedger interface {
 	Usage(context.Context, UsageQuery) (UsageReport, error)
 	Records(context.Context, UsageRecordQuery) (UsageRecordPage, error)
 	ExportRecords(context.Context, UsageRecordQuery, io.Writer) error
+	QuotaUsage(context.Context, QuotaUsageQuery) (QuotaUsageReport, error)
 	RequestBody(context.Context, string) (RequestBody, error)
 }
 
@@ -137,10 +138,75 @@ type UsageReport struct {
 	Options        map[string][]string     `json:"options"`
 }
 
+// QuotaUsageQuery 查询账号在指定时段（如一个太平洋额度日）按模型拆分的尝试级消耗
+type QuotaUsageQuery struct {
+	From     time.Time
+	To       time.Time
+	Accounts []string
+	Models   []string
+	Page     int
+	PageSize int
+}
+
+// QuotaModelUsage 是一个账号在一个模型上的尝试级消耗
+type QuotaModelUsage struct {
+	Model        string     `json:"model"`
+	Attempts     int64      `json:"attempts"`
+	Succeeded    int64      `json:"succeeded"`
+	Failed429    int64      `json:"failed_429"`
+	Failed503    int64      `json:"failed_503"`
+	OtherFailed  int64      `json:"other_failed"`
+	Canceled     int64      `json:"canceled"`
+	InputTokens  int64      `json:"input_tokens"`
+	OutputTokens int64      `json:"output_tokens"`
+	TotalTokens  int64      `json:"total_tokens"`
+	LastAt       *time.Time `json:"last_at,omitempty"`
+}
+
+// QuotaBucket 是一个时间桶内全池的尝试数与 429 数
+type QuotaBucket struct {
+	At        time.Time `json:"at"`
+	Attempts  int64     `json:"attempts"`
+	Failed429 int64     `json:"failed_429"`
+	Failed503 int64     `json:"failed_503"`
+}
+
+// QuotaAccountUsage 汇总一个账号在各模型上的尝试消耗
+type QuotaAccountUsage struct {
+	Account string            `json:"account"`
+	Totals  QuotaModelUsage   `json:"totals"`
+	ByModel []QuotaModelUsage `json:"by_model"`
+}
+
+// QuotaAttemptRecord 是一条尝试明细记录
+type QuotaAttemptRecord struct {
+	Time      time.Time `json:"time"`
+	RequestID string    `json:"request_id"`
+	Account   string    `json:"account"`
+	Model     string    `json:"model"`
+	Status    int       `json:"status"`
+	Kind      string    `json:"kind"`
+	Error     string    `json:"error,omitempty"`
+}
+
+// QuotaUsageReport 返回额度日视图所需的账号×模型矩阵、时间桶与可选尝试明细
+type QuotaUsageReport struct {
+	From         time.Time            `json:"from"`
+	To           time.Time            `json:"to"`
+	Generated    time.Time            `json:"generated"`
+	BucketSec    int64                `json:"bucket_seconds"`
+	Models       []string             `json:"models"`
+	Accounts     []QuotaAccountUsage  `json:"accounts"`
+	Buckets      []QuotaBucket        `json:"buckets"`
+	Records      []QuotaAttemptRecord `json:"records,omitempty"`
+	TotalRecords int64                `json:"total_records"`
+}
+
 // RequestAttempt 记录一次未成功的上游尝试
 type RequestAttempt struct {
 	Account    string `json:"account"`
 	Channel    string `json:"channel"`
+	Status     int    `json:"status,omitempty"`
 	Error      string `json:"error"`
 	DurationMS int64  `json:"duration_ms"`
 	// Hedge 表示首事件超时后发起的备用请求，Superseded 表示另一方先返回首事件后被取消
@@ -235,6 +301,7 @@ type RequestBody struct {
 
 // registerLedger 注册用量统计、请求记录与请求正文接口
 func (s *server) registerLedger(mux *http.ServeMux) {
+	mux.HandleFunc("GET /api/usage/quota", s.handleQuotaUsage)
 	mux.HandleFunc("GET /api/usage", s.handleUsage)
 	mux.HandleFunc("GET /api/usage/records", s.handleUsageRecords)
 	mux.HandleFunc("GET /api/usage/records.csv", s.handleUsageExport)
@@ -289,6 +356,46 @@ func parseUsageFilters(values map[string][]string) UsageFilters {
 		}
 	}
 	return filters
+}
+
+// handleQuotaUsage 返回账号×模型尝试级用量矩阵与时段分布
+func (s *server) handleQuotaUsage(w http.ResponseWriter, r *http.Request) {
+	values := r.URL.Query()
+	from, to, err := parseUsageRange(values)
+	if err != nil {
+		writeAdminError(w, http.StatusBadRequest, "invalid_request", err.Error())
+		return
+	}
+	query := QuotaUsageQuery{
+		From: from, To: to, Page: 1, PageSize: 200,
+		Accounts: splitNonEmpty(values.Get("account")),
+		Models:   splitNonEmpty(values.Get("model")),
+	}
+	if p, err := strconv.Atoi(values.Get("page")); err == nil && p > 0 {
+		query.Page = p
+	}
+	if size, err := strconv.Atoi(values.Get("page_size")); err == nil && size >= 10 && size <= 1000 {
+		query.PageSize = size
+	}
+	report, err := s.config.Ledger.QuotaUsage(r.Context(), query)
+	if err != nil {
+		writeAdminError(w, statusFromError(err), "quota_usage_failed", err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, report)
+}
+
+func splitNonEmpty(value string) []string {
+	if strings.TrimSpace(value) == "" {
+		return nil
+	}
+	out := []string{}
+	for _, part := range strings.Split(value, ",") {
+		if part = strings.TrimSpace(part); part != "" {
+			out = append(out, part)
+		}
+	}
+	return out
 }
 
 func (s *server) handleUsage(w http.ResponseWriter, r *http.Request) {

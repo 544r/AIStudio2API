@@ -92,6 +92,9 @@ func writeSSEText(w http.ResponseWriter, data string) error {
 	return http.NewResponseController(w).Flush()
 }
 
+// ErrorStatusCode 返回错误对外呈现的 HTTP 状态码
+func ErrorStatusCode(err error) int { return statusFromError(err) }
+
 func statusFromError(err error) int {
 	if errors.Is(err, context.Canceled) {
 		return http.StatusServiceUnavailable

@@ -729,7 +729,6 @@ func sameDataConfig(value api.RuntimeConfig, active config.Config, overrides dat
 		AuthStates: value.AuthStates, Proxy: value.Proxy,
 		InitTimeout: initTimeout, RequestTimeout: requestTimeout, StripThoughtSignatures: value.StripThoughtSignatures,
 		UpstreamChannels:      value.UpstreamChannels,
-		ModelMapping:          value.ModelMapping,
 		MaxAccountSwitches:    value.MaxAccountSwitches,
 		WAABackend:            value.WAABackend,
 		BuildNativeNonstream:  value.BuildNativeNonstream,
@@ -749,7 +748,7 @@ func sameDataConfig(value api.RuntimeConfig, active config.Config, overrides dat
 	overrides.Apply(&saved)
 	return saved.AuthStates == active.AuthStates && saved.Proxy == active.Proxy &&
 		saved.InitTimeout == active.InitTimeout && saved.RequestTimeout == active.RequestTimeout &&
-		slices.Equal(saved.UpstreamChannels, active.UpstreamChannels) && saved.ModelMapping == active.ModelMapping &&
+		slices.Equal(saved.UpstreamChannels, active.UpstreamChannels) &&
 		saved.MaxAccountSwitches == active.MaxAccountSwitches &&
 		saved.WAABackend == active.WAABackend &&
 		saved.BuildNativeNonstream == active.BuildNativeNonstream &&

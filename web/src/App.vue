@@ -139,6 +139,7 @@ function resizeSidebarWithKeyboard(event: KeyboardEvent): void {
 const {
   status,
   logs,
+  liveState,
   accounts,
   accountTasks,
   visibleAccounts,
@@ -329,12 +330,7 @@ onMounted(revealCurrentTab)
           <span v-tooltip.overflow="t(item.label)" class="min-w-0 truncate md:whitespace-normal">{{
             t(item.label)
           }}</span>
-          <span
-            v-if="item.id === 'version' && update?.available"
-            class="size-2 shrink-0 rounded-full bg-amber-400 md:ml-auto"
-            aria-hidden="true"
-            :title="t('version.available').replace('{version}', update.latest!)"
-          />
+
         </button>
       </nav>
 
@@ -455,7 +451,7 @@ onMounted(revealCurrentTab)
       <KeepAlive
         include="LogsPanel,AccountsPanel,AccessPanel,ModelsTable,RequestsPanel,SettingsPanel,VersionPanel,UsagePanel"
       >
-        <LogsPanel v-if="currentTab === 'logs'" :logs="logs" @clear="clearLogs" />
+        <LogsPanel v-if="currentTab === 'logs'" :logs="logs" :live-state="liveState" @clear="clearLogs" />
         <AccountsPanel
           v-else-if="currentTab === 'accounts'"
           :accounts="visibleAccounts"

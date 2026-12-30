@@ -199,6 +199,7 @@ export interface UpdateProgress {
 }
 
 export interface AdminLog {
+  seq: number
   time: string
   level: 'INFO' | 'WARN' | 'ERROR'
   source: string
@@ -427,6 +428,7 @@ export interface ServiceConfig {
   account_order: string
   upstream_channels: UpstreamChannel[]
   model_mapping: string
+  model_allowlist: string
   model_channels: string
   model_accounts: string
   api_key_accounts: string
@@ -566,6 +568,8 @@ export type AdminEvent =
   | { type: 'cooldowns'; data: Cooldown[] }
   | { type: 'account_tasks'; data: { tasks: AccountTask[] } }
   | { type: 'request'; data: RequestSummary }
+  | { type: 'ping'; data: string }
+  | { type: 'clear_logs'; data: unknown }
 
 // PromptSummary 是对话库列表中的一项
 export interface PromptSummary {
@@ -601,4 +605,53 @@ export interface SystemInstructionPreset {
   id: string
   title: string
   text: string
+}
+
+export interface QuotaModelUsage {
+  model: string
+  attempts: number
+  succeeded: number
+  failed_429: number
+  failed_503: number
+  other_failed: number
+  canceled: number
+  input_tokens: number
+  output_tokens: number
+  total_tokens: number
+  last_at?: string
+}
+
+export interface QuotaBucket {
+  at: string
+  attempts: number
+  failed_429: number
+  failed_503: number
+}
+
+export interface QuotaAccountUsage {
+  account: string
+  totals: QuotaModelUsage
+  by_model: QuotaModelUsage[]
+}
+
+export interface QuotaAttemptRecord {
+  time: string
+  request_id: string
+  account: string
+  model: string
+  status: number
+  kind: string
+  error?: string
+}
+
+export interface QuotaUsageReport {
+  from: string
+  to: string
+  generated: string
+  bucket_seconds: number
+  models: string[]
+  accounts: QuotaAccountUsage[]
+  buckets: QuotaBucket[]
+  records?: QuotaAttemptRecord[]
+  total_records: number
 }

@@ -112,7 +112,7 @@ func newRuntime(
 	service.hedgeModels = config.ModelList(cfg.FirstEventHedgeModels)
 	service.maxAccountSwitches = cfg.MaxAccountSwitches
 	service.discoverHiddenModels = cfg.DiscoverHiddenModels
-	service.modelMapping, _ = config.ParseModelMapping(cfg.ModelMapping)
+	_ = service.SetModelCatalogFilter(cfg.ModelAllowlist, cfg.ModelMapping)
 	if camoufoxPath != "" {
 		service.camoufoxProxy, service.camoufoxWait = globalProxy, make(chan struct{})
 	}
@@ -137,7 +137,9 @@ func newRuntime(
 // trackedService 跟踪生成请求及其唯一账户租约
 type trackedService struct {
 	buildNativeNonstream bool
+	modelMappingMu       sync.RWMutex
 	modelMapping         []config.ModelAlias
+	modelAllowlist       map[string]struct{}
 	proxies              *aistudio.ProxyPool
 	rebindAccounts       func([]string)
 	lifecycle            context.Context
@@ -631,18 +633,29 @@ func (service *trackedService) Models(context.Context) ([]aistudio.Model, error)
 	if len(models) == 0 && service.state.Load() != serviceRunning {
 		return nil, service.stoppedError()
 	}
-	return service.withAliases(service.pool.PublicModels(models)), nil
+	out := service.filterPublicModels(service.withAliases(service.pool.PublicModels(models)))
+	for i := range out {
+		if out[i].Methods == nil {
+			out[i].Methods = []string{}
+		}
+	}
+	return out, nil
 }
 
 // withAliases 把 MODEL_MAPPING 中目标在目录内的别名加入公开目录，字段取自目标模型，与目录 ID 同名的别名替换该条目，同名别名以先写的为准
 func (service *trackedService) withAliases(models []aistudio.Model) []aistudio.Model {
+	service.modelMappingMu.RLock()
+	mapping := slices.Clone(service.modelMapping)
+	service.modelMappingMu.RUnlock()
 	index := make(map[string]int, len(models))
 	for i, model := range models {
-		index[model.ID] = i
+		if !strings.Contains(model.ID, "(") {
+			index[model.ID] = i
+		}
 	}
 	targets := slices.Clone(models)
 	done := make(map[string]bool)
-	for _, alias := range service.modelMapping {
+	for _, alias := range mapping {
 		if done[alias.Alias] {
 			continue
 		}
@@ -653,7 +666,7 @@ func (service *trackedService) withAliases(models []aistudio.Model) []aistudio.M
 			continue
 		}
 		model.ID = alias.Alias
-		if i, ok := index[alias.Alias]; ok {
+		if i, exists := index[alias.Alias]; exists {
 			models[i] = model
 			continue
 		}
@@ -663,31 +676,91 @@ func (service *trackedService) withAliases(models []aistudio.Model) []aistudio.M
 	return models
 }
 
-// mappedModel 返回 MODEL_MAPPING 中别名映射到的模型名，别名带思考后缀时该后缀替换目标自带的后缀，不是别名时原样返回
-func (service *trackedService) mappedModel(name string) string {
-	trimmed := strings.TrimPrefix(strings.TrimSpace(name), "models/")
-	for _, alias := range service.modelMapping {
-		if alias.Alias == trimmed {
-			return alias.Model
+// SetModelCatalogFilter 立即更新对外模型白名单与模型映射，保存后无需重启生成服务
+func (service *trackedService) SetModelCatalogFilter(allowlist string, mapping string) error {
+	parsed, err := config.ParseModelMapping(mapping)
+	if err != nil {
+		return err
+	}
+	allowed := make(map[string]struct{})
+	for _, item := range strings.Split(allowlist, ",") {
+		item = strings.TrimPrefix(strings.TrimSpace(item), "models/")
+		if item != "" {
+			allowed[item] = struct{}{}
 		}
 	}
-	open := strings.LastIndex(trimmed, "(")
-	if open <= 0 || !strings.HasSuffix(trimmed, ")") {
+	service.modelMappingMu.Lock()
+	service.modelMapping = parsed
+	service.modelAllowlist = allowed
+	service.modelMappingMu.Unlock()
+	return nil
+}
+
+// filterPublicModels 按对外白名单过滤下发给客户端的模型列表，白名单为空时返回全部
+func (service *trackedService) filterPublicModels(models []aistudio.Model) []aistudio.Model {
+	service.modelMappingMu.RLock()
+	allowlist := service.modelAllowlist
+	service.modelMappingMu.RUnlock()
+	if len(allowlist) == 0 {
+		return models
+	}
+	out := make([]aistudio.Model, 0, len(models))
+	for _, model := range models {
+		if _, ok := allowlist[model.ID]; ok {
+			out = append(out, model)
+		}
+	}
+	return out
+}
+
+// mappedModel 把客户端请求的对外模型名解析为后台实际目标模型（含强制思考档后缀）；不在白名单时返回错误
+func (service *trackedService) mappedModel(name string) (string, error) {
+	trimmed := strings.TrimPrefix(strings.TrimSpace(name), "models/")
+	base := trimmed
+	suffix := ""
+	if open := strings.LastIndex(base, "("); open > 0 && strings.HasSuffix(base, ")") {
+		suffix = base[open:]
+		base = strings.TrimSpace(base[:open])
+	}
+	service.modelMappingMu.RLock()
+	defer service.modelMappingMu.RUnlock()
+	if len(service.modelAllowlist) > 0 {
+		if _, ok := service.modelAllowlist[base]; !ok {
+			return "", fmt.Errorf("%w: %s", aistudio.ErrModelNotFound, base)
+		}
+	}
+	for _, alias := range service.modelMapping {
+		if strings.TrimPrefix(alias.Alias, "models/") == base {
+			if strings.HasSuffix(alias.Model, ")") {
+				return alias.Model, nil
+			}
+			if suffix != "" {
+				return alias.Model + suffix, nil
+			}
+			return alias.Model, nil
+		}
+	}
+	return trimmed, nil
+}
+
+// mustMappedModel 供内部目录查找使用，错误时原样返回
+func (service *trackedService) mustMappedModel(name string) string {
+	model, err := service.mappedModel(name)
+	if err != nil {
 		return name
 	}
-	base := strings.TrimSpace(trimmed[:open])
-	for _, alias := range service.modelMapping {
-		if alias.Alias == base {
-			target, _, _ := aistudio.ApplyModelSuffix(alias.Model, aistudio.GenerationConfig{})
-			return target + trimmed[open:]
-		}
-	}
-	return name
+	return model
 }
 
 // catalogModels 返回管理页使用的完整目录与各模型可用通道
 func (service *trackedService) catalogModels() []aistudio.Model {
-	return service.pool.CatalogModels(service.modelSnapshot())
+	models := service.pool.CatalogModels(service.modelSnapshot())
+	for i := range models {
+		if models[i].Methods == nil {
+			models[i].Methods = []string{}
+		}
+	}
+	return models
 }
 
 func (service *trackedService) modelSnapshot() []aistudio.Model {
@@ -1253,7 +1326,11 @@ func (service *trackedService) observedDataRequestContext(
 
 // CountTokens 返回上游权威输入 token 数
 func (service *trackedService) CountTokens(ctx context.Context, request aistudio.TokenCountRequest) (aistudio.TokenCount, error) {
-	model, _, err := aistudio.ApplyModelSuffix(service.mappedModel(request.Model), aistudio.GenerationConfig{})
+	mapped, mapErr := service.mappedModel(request.Model)
+	if mapErr != nil {
+		return aistudio.TokenCount{}, mapErr
+	}
+	model, _, err := aistudio.ApplyModelSuffix(mapped, aistudio.GenerationConfig{})
 	if err != nil {
 		return aistudio.TokenCount{}, err
 	}
@@ -1270,7 +1347,11 @@ func (service *trackedService) CountTokens(ctx context.Context, request aistudio
 
 // GenerateTitle 生成试用页页头标题
 func (service *trackedService) GenerateTitle(ctx context.Context, request aistudio.TitleRequest) (string, error) {
-	request.Model = service.catalogModelID(ctx, service.mappedModel(request.Model))
+	mapped, mapErr := service.mappedModel(request.Model)
+	if mapErr != nil {
+		return "", mapErr
+	}
+	request.Model = service.catalogModelID(ctx, mapped)
 	requestCtx, cancel, err := service.dataRequestContext(ctx)
 	if err != nil {
 		return "", err
@@ -1281,7 +1362,11 @@ func (service *trackedService) GenerateTitle(ctx context.Context, request aistud
 
 // GenerateImage 生成 Imagen 图片并登记请求目标与账户
 func (service *trackedService) GenerateImage(ctx context.Context, request aistudio.ImageRequest) ([]aistudio.GeneratedImage, error) {
-	request.Model = service.catalogModelID(ctx, service.mappedModel(request.Model))
+	mapped, mapErr := service.mappedModel(request.Model)
+	if mapErr != nil {
+		return nil, mapErr
+	}
+	request.Model = service.catalogModelID(ctx, mapped)
 	requestCtx, cancel, err := service.observedDataRequestContext(ctx, request.Model)
 	if err != nil {
 		return nil, err
@@ -1294,7 +1379,11 @@ func (service *trackedService) GenerateImage(ctx context.Context, request aistud
 
 // CreateDecision 回答决策问题并登记请求目标与账户，每次请求在运行日志中提醒该模型在 AI Studio 官网中隐藏
 func (service *trackedService) CreateDecision(ctx context.Context, request aistudio.DecisionRequest) (aistudio.DecisionResult, error) {
-	request.Model = service.catalogModelID(ctx, service.mappedModel(request.Model))
+	mapped, mapErr := service.mappedModel(request.Model)
+	if mapErr != nil {
+		return aistudio.DecisionResult{}, mapErr
+	}
+	request.Model = service.catalogModelID(ctx, mapped)
 	requestCtx, cancel, err := service.observedDataRequestContext(ctx, request.Model)
 	if err != nil {
 		return aistudio.DecisionResult{}, err
@@ -1308,7 +1397,11 @@ func (service *trackedService) CreateDecision(ctx context.Context, request aistu
 
 // GenerateVideo 创建一个视频长任务
 func (service *trackedService) GenerateVideo(ctx context.Context, request aistudio.VideoRequest) (aistudio.VideoOperation, error) {
-	request.Model = service.mappedModel(request.Model)
+	mapped, mapErr := service.mappedModel(request.Model)
+	if mapErr != nil {
+		return aistudio.VideoOperation{}, mapErr
+	}
+	request.Model = mapped
 	api.SetAccessLogTarget(ctx, request.Model, "")
 	request.Model = service.catalogModelID(ctx, request.Model)
 	requestCtx, cancel, err := service.dataRequestContext(ctx)
@@ -1801,7 +1894,14 @@ func inlineMediaInput(contents []aistudio.Content) (int, int64) {
 // Generate 获取唯一账户并转发规范事件流
 func (service *trackedService) Generate(ctx context.Context, request aistudio.GenerateRequest) (<-chan aistudio.Event, error) {
 	generationStartedAt := time.Now()
-	model, config, suffixErr := aistudio.ApplyModelSuffix(service.mappedModel(request.Model), request.Config)
+	mapped, mapErr := service.mappedModel(request.Model)
+	if mapErr != nil {
+		api.SetAccessLogError(ctx, mapErr)
+		service.requests.start(request, func() {})
+		service.requests.finish(request.ID, "failed")
+		return nil, mapErr
+	}
+	model, config, suffixErr := aistudio.ApplyModelSuffix(mapped, request.Config)
 	request.Model, request.Config = model, config
 	api.SetAccessLogTarget(ctx, request.Model, "")
 	api.SetAccessLogGenerationConfig(ctx, request.Config)
@@ -1865,6 +1965,8 @@ type generateAttempt struct {
 	serving atomic.Pointer[aistudio.AccountLease]
 	// failures 是请求已用掉的换号次数，续写轮换号在此基础上计数
 	failures int
+	// overloadSwitches 是本次请求在续写轮中因 503 已换号的次数
+	overloadSwitches int
 }
 
 // generateRetry 是生成请求跨尝试的换号与恢复状态
@@ -1892,6 +1994,8 @@ type generateRetry struct {
 	rejectionUntil time.Time
 	// failures 是本次请求中换号重试的非额度失败次数
 	failures int
+	// overloadRetries 是本次请求中因上游 503 服务过载已换号重试的次数，最多 OverloadMaxRetries 次
+	overloadRetries int
 }
 
 // generateRetryPasses 是全池被 403/401/429/5xx 等瞬时错误拒绝后退避重试的轮数上限。
@@ -1912,6 +2016,10 @@ func (service *trackedService) beginRetryPass(
 	err error,
 ) bool {
 	if retry.passesLeft <= 0 || requestCtx.Err() != nil {
+		return false
+	}
+	// 上游 503 代表整体负载高，不进入全池退避重试轮遍历所有账户
+	if _, overloaded := aistudio.OverloadCooldown(err, time.Now()); overloaded {
 		return false
 	}
 	if aistudio.DefinitiveAuthenticationFailure(err) || !retryableGenerateAccountError(requestCtx, err) {
@@ -2052,6 +2160,13 @@ func (service *trackedService) generateWithRetry(
 			fallbackReason = "账户 Build 通道冷却或不支持此模型"
 		}
 		if acquireErr != nil {
+			var overloadCooling *aistudio.AllCoolingError
+			if retry.overloadRetries > 0 && requestCtx.Err() == nil &&
+				(errors.As(acquireErr, &overloadCooling) || errors.Is(acquireErr, aistudio.ErrNoEligibleAccount)) {
+				// 503 后的换号重试若因其他账户冷却拿不到号，不继续排队或遍历，直接结束本次请求
+				err = acquireErr
+				break
+			}
 			var ownerCooling *aistudio.AllCoolingError
 			if fileBound && !copyFiles && (errors.Is(acquireErr, aistudio.ErrNoEligibleAccount) || errors.As(acquireErr, &ownerCooling)) && requestCtx.Err() == nil {
 				copyFiles = true
@@ -2154,6 +2269,10 @@ func (service *trackedService) generateWithRetry(
 			retry.recoveryAccountID = last.accountID
 			delete(retry.attempted, last.accountID)
 			retry.maxAttempts++
+		}
+		if retry.overloadRetries > 0 {
+			// 上一次失败为 503：settleAttempt 已把 retryable 限制为最多重试 OverloadMaxRetries 次，直接继续下一次选号，不进入全池退避
+			continue
 		}
 		if attempt+1 == retry.maxAttempts {
 			if !service.beginRetryPass(requestCtx, request.ID, modelID, retry, last.accountLabel, err) {
@@ -2356,7 +2475,7 @@ func (service *trackedService) upstreamModeObserver(requestID string, lease *ais
 func (service *trackedService) continuationAccount(ctx context.Context, requestID string, modelID string, attempt *generateAttempt, failed map[string]struct{}, err error) (context.Context, error) {
 	current := attempt.serving.Load()
 	label := current.Account().Config.Label
-	api.AddAccessLogAttempt(ctx, api.RequestAttempt{Account: label, Channel: string(current.Channel()), Error: err.Error()})
+	api.AddAccessLogAttempt(ctx, api.RequestAttempt{Account: label, Channel: string(current.Channel()), Status: api.ErrorStatusCode(err), Error: err.Error()})
 	failed[current.Account().ID] = struct{}{}
 	if denial := aistudio.RestrictionDenial(err); denial != nil {
 		if stateErr := service.pool.MarkRestricted(current.Account().ID, denial); stateErr != nil {
@@ -2364,6 +2483,7 @@ func (service *trackedService) continuationAccount(ctx context.Context, requestI
 		}
 	}
 	cooldown, quota := aistudio.QuotaCooldownForError(err, time.Now())
+	_, overload := aistudio.OverloadCooldown(err, time.Now())
 	cooling := quota
 	if !cooling {
 		cooldown, cooling = aistudio.AccountRejectionCooldown(err)
@@ -2376,7 +2496,12 @@ func (service *trackedService) continuationAccount(ctx context.Context, requestI
 	if releaseErr := current.Release(); releaseErr != nil {
 		return nil, releaseErr
 	}
-	if !quota && !errors.Is(err, aistudio.ErrAccountCoolingDown) {
+	if overload {
+		attempt.overloadSwitches++
+		if attempt.overloadSwitches > aistudio.OverloadMaxRetries {
+			return nil, err
+		}
+	} else if !quota && !errors.Is(err, aistudio.ErrAccountCoolingDown) {
 		if attempt.failures++; attempt.failures > service.maxAccountSwitches {
 			return nil, aistudio.ErrNoEligibleAccount
 		}
@@ -2509,7 +2634,7 @@ func (service *trackedService) settleAttempt(
 		}
 	}
 	api.AddAccessLogAttempt(requestCtx, api.RequestAttempt{
-		Account: accountLabel, Channel: string(lease.Channel()), Error: err.Error(),
+		Account: accountLabel, Channel: string(lease.Channel()), Status: api.ErrorStatusCode(err), Error: err.Error(),
 		DurationMS: time.Since(attempt.startedAt).Milliseconds(), Hedge: attempt.hedge,
 	})
 	var policy *aistudio.ContentPolicyError
@@ -2539,7 +2664,9 @@ func (service *trackedService) settleAttempt(
 		}
 	}
 	cooldown, quotaFailure := aistudio.QuotaCooldownForError(err, time.Now())
+	overload := false
 	if quotaFailure {
+		_, overload = aistudio.OverloadCooldown(err, time.Now())
 		until, stateErr := service.markQuotaCooldown(requestID, modelID, lease, cooldown)
 		if stateErr != nil {
 			err = errors.Join(err, stateErr)
@@ -2552,7 +2679,7 @@ func (service *trackedService) settleAttempt(
 				}
 				err = &quotaCooldownError{err: err, until: retry.quotaUntil}
 			}
-			if !cooldown.Global && service.pool.AccountChannelAvailable(accountID, attempt.selection) {
+			if !overload && !cooldown.Global && service.pool.AccountChannelAvailable(accountID, attempt.selection) {
 				delete(retry.attempted, accountID)
 				retry.maxAttempts++
 			}
@@ -2624,6 +2751,12 @@ func (service *trackedService) settleAttempt(
 			err = errors.Join(err, resetErr)
 			retryable = false
 		}
+	}
+	// 503 服务过载：冷却已记入额度冷却，本次请求最多换号重试 1 次，不遍历全池
+	if overload {
+		retry.overloadRetries++
+		retryable = retry.overloadRetries <= aistudio.OverloadMaxRetries
+		return attemptOutcome{err: err, retryable: retryable, accountID: accountID, accountLabel: accountLabel}
 	}
 	// 模型级瞬时权限门不占换号次数：它针对同一个模型同时拒绝全部账户，不是账户问题。
 	// 计入 MAX_ACCOUNT_SWITCHES 会在账户较多时提前结束循环，永远走不到全池退避重试；
@@ -2993,8 +3126,6 @@ func (service *trackedService) forwardEvents(
 			}
 			state = "completed"
 			terminal = true
-			// 外层在此持有租约，内层 Generate 因上下文中的租约而不自行计数，成功生成在本层记入换号策略
-			service.pool.RecordRoutingTurn(serving.Load().Account().ID, requestedModelID)
 		}
 		if terminal {
 			stall = nil
@@ -3031,6 +3162,14 @@ func (service *trackedService) settleStreamError(requestCtx context.Context, req
 		}
 	}
 	var until time.Time
+	if cooldown, overloaded := aistudio.OverloadCooldown(err, time.Now()); overloaded {
+		var stateErr error
+		until, stateErr = service.markQuotaCooldown(requestID, modelID, lease, cooldown)
+		if stateErr != nil {
+			return errors.Join(err, stateErr)
+		}
+		return &quotaCooldownError{err: err, until: until}
+	}
 	if rejection, rejected := aistudio.AccountRejectionCooldown(err); rejected {
 		var stateErr error
 		if until, stateErr = service.markQuotaCooldown(requestID, modelID, lease, rejection); stateErr != nil {

@@ -488,9 +488,9 @@ type AccountPool struct {
 	resources             map[string]string
 	perAccountConcurrency int
 	routingStrategy       string
-	// routingSwitchTurns 是 switch-after 策略下同一模型成功生成多少条后换下一个账户
+	// routingSwitchTurns 是 switch-after 策略下同一模型分配多少条后换下一个账户
 	routingSwitchTurns int
-	// routingTurns 与 routingTurnAccount 记录各模型在当前账户上已成功生成的条数与账户
+	// routingTurns 与 routingTurnAccount 记录各模型在当前账户上已分配生成的条数与账户
 	routingTurns       map[string]int
 	routingTurnAccount map[string]string
 	lastPicked         map[string]string
@@ -2381,6 +2381,9 @@ func (p *AccountPool) MarkQuotaCooldownIfGeneration(
 		next := CooldownState{Until: cooldown.Until.UTC(), Reason: cooldown.Reason}
 		if cooldown.Escalate {
 			next = planLimitCooldown(base, baseExists, now, cooldown.Reason)
+			if floor := now.Add(cooldown.MinBackoff).UTC(); cooldown.MinBackoff > 0 && next.Until.Before(floor) {
+				next.Until = floor
+			}
 		}
 		if baseExists && base.Active(now) && !next.Until.After(base.Until) {
 			next = base
@@ -2913,6 +2916,8 @@ func (p *AccountPool) tryAcquireLocked(selection AccountSelection, now time.Time
 		account.LastUsed = now
 		p.lastPicked[selectionAccessScope(selection)] = account.ID
 		p.lastPickedChannel[selectionAccessScope(selection)] = candidate.channel
+		// 分配到账户即计一次条数：成功、失败、上游未返回与下游超时/取消一律计数
+		p.recordRoutingTurnLocked(account.ID, selectionAccessScope(selection))
 		return &AccountLease{
 			pool: p, account: account, authGeneration: account.authGeneration,
 			modelAccessGeneration: account.modelAccessGeneration, refreshRuntime: refreshRuntime, checkedAt: now.UTC(),
@@ -3087,8 +3092,14 @@ func (p *AccountPool) selectionIndicesLocked(selection AccountSelection) ([]int,
 		if p.routingTurns[key] < p.routingSwitchTurns {
 			return append(indices[position:], indices[:position]...), nil
 		}
+		// 满 N 条后把当前账户排到其余候选之后，让其它可用账户先被分配；
+		// 若其它账户全部冷却或忙，仍允许回落到它，避免 N 条规则把可用请求卡死。
 		start := (position + 1) % len(indices)
-		return append(indices[start:], indices[:start]...), nil
+		rotated := make([]int, 0, len(indices))
+		for offset := 0; offset < len(indices); offset++ {
+			rotated = append(rotated, indices[(start+offset)%len(indices)])
+		}
+		return rotated, nil
 	}
 	sort.SliceStable(indices, func(left, right int) bool {
 		return p.accountRankLocked(p.accounts[indices[left]].ID) < p.accountRankLocked(p.accounts[indices[right]].ID)
@@ -3115,7 +3126,7 @@ func (p *AccountPool) SetRoutingStrategy(strategy string) {
 	p.mu.Unlock()
 }
 
-// SetRoutingSwitchTurns 设置 switch-after 策略下同一模型成功生成多少条后换号
+// SetRoutingSwitchTurns 设置 switch-after 策略下同一模型分配多少条后换号
 func (p *AccountPool) SetRoutingSwitchTurns(turns int) {
 	if turns <= 0 {
 		return
@@ -3125,15 +3136,10 @@ func (p *AccountPool) SetRoutingSwitchTurns(turns int) {
 	p.mu.Unlock()
 }
 
-// RecordRoutingTurn 记下模型在当前账户上的一次成功生成，达到换号间隔后下一次选择换到下一个账户
-func (p *AccountPool) RecordRoutingTurn(accountID, modelID string) {
-	key := strings.TrimPrefix(strings.TrimSpace(modelID), "models/")
-	if accountID == "" || key == "" {
-		return
-	}
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	if p.routingStrategy != "switch-after" {
+// recordRoutingTurnLocked 在分配账户时记下一条生成，调用方持有 p.mu
+func (p *AccountPool) recordRoutingTurnLocked(accountID string, scope string) {
+	key := strings.TrimPrefix(strings.TrimSpace(scope), "models/")
+	if accountID == "" || key == "" || p.routingStrategy != "switch-after" {
 		return
 	}
 	if p.routingTurnAccount[key] != accountID {

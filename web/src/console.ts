@@ -1,5 +1,5 @@
 import { computed, reactive, ref, shallowRef, watch } from 'vue'
-import { api, openAdminEvents } from '@/api'
+import { api, openAdminEvents, type AdminEventsHandle } from '@/api'
 import { useI18n } from '@/i18n'
 import type {
   Account,
@@ -61,7 +61,12 @@ const serviceState = computed<'unavailable' | 'running' | 'launching' | 'stopped
   return 'stopped'
 })
 
-let eventConnection: EventSource | undefined
+let eventConnection: AdminEventsHandle | undefined
+let reconnectTimer: number | undefined
+let reconnectAttempt = 0
+// liveState 为管理事件流的实时状态：connecting 正在连接/重连、live 实时已连接、offline 连接断开
+const liveState = ref<'connecting' | 'live' | 'offline'>('connecting')
+const lastEventAt = ref<number>(Date.now())
 // consoleGeneration 为 startConsole 与 stopConsole 的调用序号，离开后才完成的初始化据此不再订阅事件
 let consoleGeneration = 0
 let noticeTimer: number | undefined
@@ -259,7 +264,13 @@ async function stopService(): Promise<void> {
 
 function flushLogs(): void {
   logFlushTimer = undefined
-  logs.value = logs.value.concat(pendingLogs).slice(-2000)
+  if (pendingLogs.length === 0) return
+  // 按服务端分配的序号去重并按序合并：重连补发的历史日志只补缺、不重复，不清空现有日志
+  const merged = new Map<number, AdminLog>()
+  for (const item of logs.value) if (item.seq) merged.set(item.seq, item)
+  for (const item of pendingLogs) if (item.seq) merged.set(item.seq, item)
+  const next = [...merged.values()].sort((a, b) => a.seq - b.seq)
+  logs.value = next.length > 2000 ? next.slice(-2000) : next
   pendingLogs = []
 }
 
@@ -321,6 +332,12 @@ function waitForRestart(previous = status.value?.version): void {
 }
 
 function handleAdminEvent(event: AdminEvent): void {
+  lastEventAt.value = Date.now()
+  if (event.type === 'ping') return
+  if (event.type === 'clear_logs') {
+    resetLogs()
+    return
+  }
   if (event.type === 'status') {
     status.value = event.data
     return
@@ -362,21 +379,62 @@ async function startConsole(): Promise<void> {
     loadConfig(),
   ])
   if (generation !== consoleGeneration) return
-  api.updateStatus().then(
-    (value) => (update.value = value),
-    () => undefined,
+  // fork 不再自动查询上游最新发行版，避免提示无关的更新
+  connectAdminEvents(generation)
+}
+
+// connectAdminEvents 建立或重连管理事件流，断线后按指数退避重试，重连时只补齐状态而不清空日志
+function connectAdminEvents(generation: number): void {
+  if (generation !== consoleGeneration) return
+  window.clearTimeout(reconnectTimer)
+  reconnectTimer = undefined
+  liveState.value = 'connecting'
+
+  const scheduleReconnect = () => {
+    if (generation !== consoleGeneration || reconnectTimer !== undefined) return
+    liveState.value = 'offline'
+    const delay = Math.min(15000, 2000 * 2 ** Math.min(reconnectAttempt, 3))
+    reconnectAttempt++
+    reconnectTimer = window.setTimeout(() => {
+      reconnectTimer = undefined
+      if (generation !== consoleGeneration) return
+      eventConnection?.close()
+      eventConnection = undefined
+      connectAdminEvents(generation)
+    }, delay)
+  }
+
+  eventConnection = openAdminEvents(
+    handleAdminEvent,
+    () => {
+      if (generation !== consoleGeneration) return
+      reconnectAttempt = 0
+      liveState.value = 'live'
+      window.clearTimeout(reconnectTimer)
+      reconnectTimer = undefined
+      void loadRequests()
+      void loadStatus()
+    },
+    scheduleReconnect,
+    scheduleReconnect,
   )
-  eventConnection = openAdminEvents(handleAdminEvent, () => {
-    resetLogs()
-    requests.value = []
-  })
+
+  // 兜底超时：连接 20 秒内未完成握手则进入重连调度
+  reconnectTimer = window.setTimeout(() => {
+    reconnectTimer = undefined
+    if (generation !== consoleGeneration || liveState.value !== 'live') {
+      scheduleReconnect()
+    }
+  }, 20000)
 }
 
 // stopConsole 关闭事件订阅并提交等待中的删除
 function stopConsole(): void {
   consoleGeneration++
+  liveState.value = 'connecting'
   eventConnection?.close()
   eventConnection = undefined
+  window.clearTimeout(reconnectTimer)
   window.clearTimeout(logFlushTimer)
   window.clearTimeout(noticeTimer)
   notice.message = ''
@@ -390,6 +448,8 @@ export function useConsole() {
     exitLookups,
     status,
     logs,
+    liveState,
+    lastEventAt,
     accounts,
     accountTasks,
     visibleAccounts,

@@ -102,67 +102,19 @@ func updateMode(version string) string {
 	return platformUpdateMode()
 }
 
-// UpdateStatus 返回当前版本与最新发行版本，refresh 为 true 或缓存过期时重新读取
+// UpdateStatus 返回当前版本；fork 定制分支不查询上游发行版、不提示上游更新
 func (u *selfUpdater) UpdateStatus(ctx context.Context, refresh bool) (api.UpdateStatus, error) {
 	u.mu.Lock()
-	stale := u.mode != "managed" && (refresh || time.Since(u.checked) >= releaseCheckInterval)
+	u.release = nil
+	u.checkErr = nil
+	u.checked = time.Now()
 	u.mu.Unlock()
-	if stale {
-		release, err := u.fetchRelease(ctx)
-		if ctx.Err() != nil {
-			return api.UpdateStatus{}, ctx.Err()
-		}
-		u.mu.Lock()
-		u.checked, u.checkErr = time.Now(), err
-		if err == nil {
-			u.release = release
-		}
-		u.mu.Unlock()
-	}
-	u.mu.Lock()
-	defer u.mu.Unlock()
 	return u.statusLocked(), nil
 }
 
 // ApplyUpdate 下载最新发行包，校验摘要后替换当前可执行文件并重启管理进程
-func (u *selfUpdater) ApplyUpdate(ctx context.Context) (api.UpdateStatus, error) {
-	u.mu.Lock()
-	if u.mode == "managed" {
-		u.mu.Unlock()
-		return api.UpdateStatus{}, updateConflictError("在线更新由 " + managedBy + " 管理")
-	}
-	if u.mode != "binary" {
-		u.mu.Unlock()
-		return api.UpdateStatus{}, updateConflictError("当前运行方式不支持在线更新")
-	}
-	if u.updating {
-		u.mu.Unlock()
-		return api.UpdateStatus{}, updateConflictError("更新正在进行")
-	}
-	u.updating = true
-	u.progress = api.UpdateProgress{Stage: "download"}
-	u.mu.Unlock()
-	release, err := u.fetchRelease(ctx)
-	if err == nil && semver.Compare(release.TagName, u.version) <= 0 {
-		err = updateConflictError("当前已是最新版本 " + u.version)
-	}
-	if err == nil {
-		u.requests.logStage("service", "INFO", api.LogStage{Name: "在线更新", Step: 1, Steps: 2}, "下载发行包", "version", release.TagName)
-		err = u.install(ctx, release)
-	}
-	u.mu.Lock()
-	defer u.mu.Unlock()
-	if err != nil {
-		u.updating = false
-		u.requests.logStage("service", "ERROR", api.LogStage{Name: "在线更新", State: "failed"}, "在线更新失败", "error", err)
-		return api.UpdateStatus{}, err
-	}
-	u.release, u.checked, u.checkErr = release, time.Now(), nil
-	u.progress.Stage = "restart"
-	u.requests.logStage("service", "INFO", api.LogStage{Name: "在线更新", State: "completed"}, "在线更新完成", "version", release.TagName)
-	status := u.statusLocked()
-	u.restart()
-	return status, nil
+func (u *selfUpdater) ApplyUpdate(context.Context) (api.UpdateStatus, error) {
+	return api.UpdateStatus{}, updateConflictError("当前为 fork 定制构建，已关闭上游一键覆盖更新")
 }
 
 // statusLocked 在持有锁时生成更新状态

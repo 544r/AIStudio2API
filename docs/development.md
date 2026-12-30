@@ -212,7 +212,7 @@ Camoufox 由 Go 通过 WebDriver BiDi 直接管理。启动数据面时，服务
 | `WARM_STARTUP_CONCURRENCY` | 按需扩容时同时冷启动的 Camoufox Worker 数，预热逐个启动；`WAA_BACKEND=spidermonkey` 时不限制 | `5` |
 | `PER_ACCOUNT_CONCURRENCY` | 单账号同时执行的请求数 | `2` |
 | `ROUTING_STRATEGY` | 账户轮询 `round-robin`、粘性优先 `fill-first` 或每 N 条换号 `switch-after` | `round-robin` |
-| `ROUTING_SWITCH_TURNS` | `switch-after` 下同一模型成功生成多少条后换下一个账户，失败重试不计数 | `10` |
+| `ROUTING_SWITCH_TURNS` | `switch-after` 下同一模型分配多少条请求后换下一个账户，成功、失败、上游报错与客户端超时取消均计数 | `10` |
 | `ACCOUNT_ORDER` | 逗号分隔的账户 ID，`fill-first` 与 `switch-after` 依次使用并按此顺序预热，未列出的账户排在后面并按 ID 排序；保存后立即生效 | 空 |
 | `MAX_ACCOUNT_SWITCHES` | 一个请求因上游 401、403、404、5xx、连接断开等非额度失败换号的次数上限，`0` 为不换号；额度失败不计入；保存后停止再启动生成服务生效 | `3` |
 | `UPSTREAM_CHANNELS` | 生成请求的上游通道 `playground`、`build`（旧通道，上游已停用其生成），逗号分隔 | `playground` |

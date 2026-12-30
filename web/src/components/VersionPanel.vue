@@ -154,8 +154,9 @@ onActivated(() => void check(false))
           </div>
         </dl>
 
+        <p class="mt-4 text-sm text-gray-400">{{ t('version.forkManaged') }}</p>
         <p
-          v-if="summary"
+          v-if="false && summary"
           class="mt-4 text-sm"
           :class="status?.available || phase !== 'idle' ? 'text-blue-300' : 'text-gray-400'"
           role="status"
@@ -187,7 +188,7 @@ onActivated(() => void check(false))
 
         <div class="mt-4 flex flex-wrap items-center gap-2">
           <button
-            v-if="status?.mode !== 'managed'"
+            v-if="false"
             type="button"
             class="flex items-center gap-2 rounded border border-line bg-raised px-4 py-2 text-sm font-medium text-gray-200 transition hover:bg-line disabled:opacity-50"
             :disabled="checking || phase !== 'idle'"

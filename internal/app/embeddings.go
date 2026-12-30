@@ -11,7 +11,11 @@ import (
 
 // Embed 跟踪 Build 通道 embedding 使用的账户、通道与输入 token
 func (service *trackedService) Embed(ctx context.Context, request aistudio.EmbeddingRequest) (aistudio.EmbeddingResult, error) {
-	request.Model = service.mappedModel(request.Model)
+	mapped, mapErr := service.mappedModel(request.Model)
+	if mapErr != nil {
+		return aistudio.EmbeddingResult{}, mapErr
+	}
+	request.Model = mapped
 	api.SetAccessLogTarget(ctx, request.Model, "")
 	api.StartAccessLog(ctx)
 	request.Model = service.catalogModelID(ctx, request.Model)

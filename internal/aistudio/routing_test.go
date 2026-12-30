@@ -2,8 +2,10 @@ package aistudio
 
 import (
 	"context"
+	"net/http"
 	"reflect"
 	"testing"
+	"time"
 )
 
 // switchAfterPool 创建三个就绪账户并按每 N 条换号策略配置账户池
@@ -21,7 +23,7 @@ func switchAfterPool(turns int) (*AccountPool, AccountSelection) {
 	return pool, AccountSelection{ModelID: "gemini", Method: "generateContent"}
 }
 
-// pickSwitchAfter 取得账户槽位、记下一次成功生成并归还槽位
+// pickSwitchAfter 取得账户租约并直接归还（不调用任何成功回调），模拟任意结果的生成请求
 func pickSwitchAfter(t *testing.T, pool *AccountPool, selection AccountSelection) string {
 	t.Helper()
 	lease, _, err := pool.TryAcquireFor(context.Background(), selection)
@@ -32,11 +34,10 @@ func pickSwitchAfter(t *testing.T, pool *AccountPool, selection AccountSelection
 	if err := lease.Release(); err != nil {
 		t.Fatal(err)
 	}
-	pool.RecordRoutingTurn(accountID, "gemini")
 	return accountID
 }
 
-// TestSwitchAfterTurnsCyclesAccounts 验证同一模型成功 N 条后换到下一个账户并循环
+// TestSwitchAfterTurnsCyclesAccounts 验证同一模型每分配 N 条后换到下一个账户并循环
 func TestSwitchAfterTurnsCyclesAccounts(t *testing.T) {
 	pool, selection := switchAfterPool(2)
 	var picks []string
@@ -63,28 +64,72 @@ func TestSwitchAfterUsesAccountOrder(t *testing.T) {
 	}
 }
 
-// TestSwitchAfterIgnoresUnrecordedAttempts 验证失败重试不推进换号计数
-func TestSwitchAfterIgnoresUnrecordedAttempts(t *testing.T) {
-	pool, selection := switchAfterPool(2)
-	if got := pickSwitchAfter(t, pool, selection); got != "a@example.com" {
-		t.Fatalf("first pick=%s", got)
+// TestSwitchAfterCountsEveryAssignment 验证失败、超时、取消与上游未返回的尝试同样计入 N 条换号
+func TestSwitchAfterCountsEveryAssignment(t *testing.T) {
+	pool, selection := switchAfterPool(3)
+	var picks []string
+	for range 6 {
+		picks = append(picks, pickSwitchAfter(t, pool, selection))
 	}
-	for range 3 {
-		lease, _, err := pool.TryAcquireFor(context.Background(), selection)
-		if err != nil || lease == nil {
-			t.Fatalf("lease=%v err=%v", lease, err)
-		}
-		if got := lease.Account().ID; got != "a@example.com" {
-			t.Fatalf("unrecorded attempt picked %s, want a@example.com", got)
-		}
-		if err := lease.Release(); err != nil {
-			t.Fatal(err)
+	want := []string{"a@example.com", "a@example.com", "a@example.com", "b@example.com", "b@example.com", "b@example.com"}
+	if !reflect.DeepEqual(picks, want) {
+		t.Fatalf("picks=%v want=%v", picks, want)
+	}
+}
+
+// TestSwitchAfterSurvivesFailures 验证 N=1 时每次都换号，不依赖任何成功回调
+func TestSwitchAfterSurvivesFailures(t *testing.T) {
+	pool, selection := switchAfterPool(1)
+	var picks []string
+	for range 6 {
+		picks = append(picks, pickSwitchAfter(t, pool, selection))
+	}
+	want := []string{"a@example.com", "b@example.com", "c@example.com", "a@example.com", "b@example.com", "c@example.com"}
+	if !reflect.DeepEqual(picks, want) {
+		t.Fatalf("picks=%v want=%v", picks, want)
+	}
+}
+
+// TestOverloadCooldown 验证 503 被识别为服务过载额度冷却，带 RetryDelay 时冷却时长不短于 RetryDelay
+func TestOverloadCooldown(t *testing.T) {
+	now := time.Now()
+	err := &RPCError{Method: "GenerateContent", StatusCode: http.StatusServiceUnavailable, Message: "Service Unavailable"}
+	cooldown, ok := OverloadCooldown(err, now)
+	if !ok || cooldown.Kind != OverloadKind || !cooldown.Escalate || !cooldown.Until.Equal(now.Add(time.Minute)) {
+		t.Fatalf("cooldown=%+v ok=%v", cooldown, ok)
+	}
+	if _, quota := QuotaCooldownForError(err, now); !quota {
+		t.Fatal("503 must be treated as quota/overload cooldown")
+	}
+	rpcErr := &RPCError{Method: "GenerateContent", StatusCode: http.StatusServiceUnavailable, RetryDelay: 3 * time.Minute}
+	cooldown, ok = OverloadCooldown(rpcErr, now)
+	if !ok || cooldown.MinBackoff != 3*time.Minute {
+		t.Fatalf("with RetryDelay cooldown=%+v ok=%v", cooldown, ok)
+	}
+	if _, ok := OverloadCooldown(&RPCError{StatusCode: http.StatusTooManyRequests}, now); ok {
+		t.Fatal("429 must not be overload")
+	}
+}
+
+// TestSwitchAfterInterleavedModels 验证多模型交替请求时各自独立计数，不会互相覆盖轮换账户
+func TestSwitchAfterInterleavedModels(t *testing.T) {
+	pool, selA := switchAfterPool(2)
+	modelB := Model{ID: "gemini-b", Methods: []string{"generateContent"}, Capabilities: map[string]bool{"chat_model": true}}
+	for _, account := range pool.accounts {
+		account.Models = append(account.Models, modelB)
+	}
+	selB := AccountSelection{ModelID: "gemini-b", Method: "generateContent"}
+	order := []string{"a", "b", "a", "b", "a", "b"}
+	got := make([]string, 0, len(order))
+	for _, which := range order {
+		if which == "a" {
+			got = append(got, pickSwitchAfter(t, pool, selA))
+		} else {
+			got = append(got, pickSwitchAfter(t, pool, selB))
 		}
 	}
-	if got := pickSwitchAfter(t, pool, selection); got != "a@example.com" {
-		t.Fatalf("second recorded pick=%s, want a@example.com", got)
-	}
-	if got := pickSwitchAfter(t, pool, selection); got != "b@example.com" {
-		t.Fatalf("after two recorded picks=%s, want b@example.com", got)
+	want := []string{"a@example.com", "a@example.com", "a@example.com", "a@example.com", "b@example.com", "b@example.com"}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("interleaved=%v want=%v", got, want)
 	}
 }

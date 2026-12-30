@@ -11,9 +11,13 @@ import { groupLogs, requestSources, type LogRow } from '@/logs'
 import { reducedMotion, standardEase, type CollapseResize } from '@/motion'
 import { useQueryParam, useQueryText } from '@/url'
 
-const props = defineProps<{
-  logs: AdminLog[]
-}>()
+const props = withDefaults(
+  defineProps<{
+    logs: AdminLog[]
+    liveState?: 'connecting' | 'live' | 'offline'
+  }>(),
+  { liveState: 'connecting' },
+)
 
 defineEmits<{
   clear: []
@@ -450,6 +454,35 @@ onUnmounted(() => {
         class="min-w-32 flex-1 rounded border border-line bg-canvas px-2 py-1 text-xs text-gray-200 outline-none focus:border-blue-500 sm:w-64 sm:flex-none"
       />
       <div class="flex items-center gap-2 sm:ml-auto">
+        <span
+          v-tooltip="t('logs.liveStateHelp')"
+          class="flex items-center gap-1.5 rounded border px-2 py-0.5 text-xs"
+          :class="
+            liveState === 'live'
+              ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-300'
+              : liveState === 'connecting'
+                ? 'border-amber-500/30 bg-amber-500/10 text-amber-300'
+                : 'border-red-500/30 bg-red-500/10 text-red-300'
+          "
+        >
+          <span
+            class="size-1.5 rounded-full"
+            :class="
+              liveState === 'live'
+                ? 'bg-emerald-400'
+                : liveState === 'connecting'
+                  ? 'bg-amber-400 animate-pulse'
+                  : 'bg-red-400'
+            "
+          ></span>
+          {{
+            liveState === 'live'
+              ? t('logs.liveConnected')
+              : liveState === 'connecting'
+                ? t('logs.liveConnecting')
+                : t('logs.liveOffline')
+          }}
+        </span>
         <button
           v-tooltip="t('logs.clear')"
           class="rounded px-2 py-1 text-gray-400 transition hover:bg-line hover:text-white"

@@ -253,7 +253,7 @@ func (service *trackedService) awaitFirstEvent(
 func (service *trackedService) supersede(requestCtx context.Context, requestID string, loser *generateAttempt, reason string) {
 	loser.cancel()
 	api.AddAccessLogAttempt(requestCtx, api.RequestAttempt{
-		Account: loser.accountLabel, Channel: string(loser.lease.Channel()), Error: reason,
+		Account: loser.accountLabel, Channel: string(loser.lease.Channel()), Status: 499, Error: reason,
 		DurationMS: time.Since(loser.startedAt).Milliseconds(), Hedge: loser.hedge, Superseded: true,
 	})
 	go func() {

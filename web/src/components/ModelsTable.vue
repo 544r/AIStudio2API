@@ -7,6 +7,7 @@ import { priceLines } from '@/playground/catalog'
 import type { Account, Model, ServiceConfig, UpstreamChannel } from '@/types'
 import { useQueryText } from '@/url'
 import DetailDialog from './DetailDialog.vue'
+import ClientModelFilterPanel from './ClientModelFilterPanel.vue'
 import FilterMenu from './FilterMenu.vue'
 import UiIcon from './UiIcon.vue'
 import UiSelect, { keepSelected } from './UiSelect.vue'
@@ -123,7 +124,7 @@ async function saveConfig(changes: Partial<ServiceConfig>, savedNotice: string):
 
 const methods = computed(() =>
   keepSelected(
-    [...new Set(props.models.flatMap((model) => model.methods))].sort((left, right) =>
+    [...new Set(props.models.flatMap((model) => model.methods ?? []))].sort((left, right) =>
       left.localeCompare(right),
     ),
     selectedMethod.value,
@@ -137,18 +138,18 @@ const filteredModels = computed(() => {
     const capabilities = capabilityNames(model)
     const matchesQuery =
       term === '' ||
-      [model.id, model.name, model.description ?? '', ...model.methods, ...capabilities].some(
+      [model.id, model.name, model.description ?? '', ...(model.methods ?? []), ...capabilities].some(
         (value) => value.toLowerCase().includes(term),
       )
     const matchesMethod =
-      selectedMethod.value === '' || model.methods.includes(selectedMethod.value)
+      selectedMethod.value === '' || (model.methods ?? []).includes(selectedMethod.value)
     return matchesQuery && matchesMethod
   })
 })
 
 // hiddenHelp 返回在 AI Studio 官网中隐藏的模型的说明，其他模型为 null
 function hiddenHelp(model: Model): TranslationKey | null {
-  if (model.methods.includes('createDecision')) return 'models.decisionHiddenHelp'
+  if ((model.methods ?? []).includes('createDecision')) return 'models.decisionHiddenHelp'
   return model.hidden ? 'models.hiddenHelp' : null
 }
 
@@ -279,6 +280,12 @@ function modelSummary(model: Model): string {
     <div
       class="page-x flex min-h-0 flex-1 flex-col py-4 md:overflow-hidden md:py-8 md:[scrollbar-gutter:stable]"
     >
+      <ClientModelFilterPanel
+        :models="models"
+        :config="config"
+        @saved="(value) => $emit('saved', value)"
+        @notice="(message, type) => $emit('notice', message, type)"
+      />
       <div class="mb-3 flex flex-wrap items-center gap-2">
         <input
           v-model="query"
@@ -491,7 +498,7 @@ function modelSummary(model: Model): string {
             t('models.channels')
           }}</span>
           <div
-            v-if="config && channelChoices.length > 2 && detail.methods.includes('generateContent')"
+            v-if="config && channelChoices.length > 2 && (detail.methods ?? []).includes('generateContent')"
             role="group"
             aria-labelledby="model-channel-label"
             class="flex flex-wrap gap-2"
@@ -542,7 +549,7 @@ function modelSummary(model: Model): string {
           <span class="mb-2 block text-xs text-gray-500">{{ t('models.methods') }}</span>
           <div class="flex flex-wrap gap-2">
             <span
-              v-for="method in detail.methods"
+              v-for="method in detail.methods ?? []"
               :key="method"
               class="rounded border border-blue-900/50 bg-blue-900/20 px-2 py-1 font-mono text-xs text-blue-300"
             >

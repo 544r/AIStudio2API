@@ -15,7 +15,11 @@ func (service *trackedService) Transcribe(
 	ctx context.Context,
 	request aistudio.TranscriptionRequest,
 ) (aistudio.TranscriptionResult, error) {
-	request.Model = service.mappedModel(request.Model)
+	mapped, mapErr := service.mappedModel(request.Model)
+	if mapErr != nil {
+		return aistudio.TranscriptionResult{}, mapErr
+	}
+	request.Model = mapped
 	api.SetAccessLogTarget(ctx, request.Model, "")
 	api.SetAccessLogGenerationConfig(ctx, request.Config)
 	api.StartAccessLog(ctx)

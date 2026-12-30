@@ -19,6 +19,7 @@ type requestRegistry struct {
 	mu          sync.Mutex
 	active      map[string]trackedRequest
 	logs        []api.AdminLog
+	logSeq      uint64
 	subscribers map[*eventSubscriber]struct{}
 	console     chan api.AdminLog
 	// firstEvents 是各模型与通道近期原请求的首事件等待，生成服务重启后保留
@@ -33,12 +34,14 @@ type eventSubscriber struct {
 	pending         []api.AdminEvent
 	pendingLogs     int
 	pendingRequests int
+	// logSeqMax 是快照生成时刻的最大日志序号，激活时用于保留序号更大的缓存日志而不重复
+	logSeqMax uint64
 }
 
 const (
 	adminLogRetain             = 2000
 	adminLogCompactAt          = 2200
-	adminLogInitialEvents      = 200
+	adminLogInitialEvents      = adminLogRetain
 	adminRequestRetain         = 512
 	adminRequestCompactAt      = 640
 	adminRequestRefreshLatency = 50 * time.Millisecond
@@ -187,6 +190,8 @@ func logFields(attrs []any) []api.LogField {
 func (registry *requestRegistry) recordLog(entry api.AdminLog) {
 	entry.Time = time.Now()
 	registry.mu.Lock()
+	registry.logSeq++
+	entry.Seq = registry.logSeq
 	registry.logs = append(registry.logs, entry)
 	if len(registry.logs) >= adminLogCompactAt {
 		copy(registry.logs, registry.logs[len(registry.logs)-adminLogRetain:])
@@ -232,6 +237,7 @@ func (registry *requestRegistry) writeConsole(ctx context.Context) {
 func (registry *requestRegistry) clearLogs() {
 	registry.mu.Lock()
 	registry.logs = registry.logs[:0]
+	registry.publishLocked(api.AdminEvent{Type: "clear_logs", Data: nil})
 	registry.mu.Unlock()
 }
 
@@ -313,10 +319,11 @@ func (subscriber *eventSubscriber) activate(initial []api.AdminEvent) {
 		subscriber.enqueueLocked(event)
 	}
 	for _, event := range buffered {
-		if event.Type != "log" {
+		if event.Type != "log" || event.Data.(api.AdminLog).Seq > subscriber.logSeqMax {
 			subscriber.enqueueLocked(event)
 		}
 	}
+	subscriber.logSeqMax = 0
 	subscriber.mu.Unlock()
 	subscriber.notify()
 }
@@ -395,7 +402,10 @@ func (registry *requestRegistry) activateSubscriber(
 	}
 	initial := make([]api.AdminEvent, 0, len(prefix)+len(initialLogs)+len(suffix)+len(registry.active))
 	initial = append(initial, prefix...)
+	subscriber.logSeqMax = registry.logSeq
+	seenSeq := make(map[uint64]struct{}, len(initialLogs))
 	for _, entry := range initialLogs {
+		seenSeq[entry.Seq] = struct{}{}
 		initial = append(initial, api.AdminEvent{Type: "log", Data: entry})
 	}
 	initial = append(initial, suffix...)

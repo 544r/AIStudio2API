@@ -6,13 +6,11 @@ import type { IconName } from '@/playground/ui/icons'
 import UiIcon from '@/playground/ui/UiIcon.vue'
 import AccountButton from '@/playground/shell/AccountButton.vue'
 import SettingsMenu from '@/playground/shell/SettingsMenu.vue'
-import { useConsole } from '@/console'
 
 defineProps<{ expanded: boolean; narrow: boolean; adminUsername: string }>()
 const emit = defineEmits<{ toggle: []; navigate: []; logout: [] }>()
 const { t } = useI18n()
 const route = useRoute()
-const { update } = useConsole()
 
 // NavEntry 为导航中的一项，tab 为管理端主页面的页签，playground 与 history 为试用页
 interface NavEntry {
@@ -115,7 +113,6 @@ function consoleTab(tab: string): RouteLocationRaw {
               @click="emit('navigate')"
             >
               <UiIcon name="notifications" :size="20" />
-              <span v-if="update?.available" class="status-badge" aria-hidden="true"></span>
             </RouterLink>
           </div>
           <div class="icon-box">

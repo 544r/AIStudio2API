@@ -29,6 +29,7 @@ import type {
   UpdateStatus,
   UsageRecordPage,
   UsageReport,
+  QuotaUsageReport,
 } from '@/types'
 
 interface AccountsResponse {
@@ -140,6 +141,8 @@ export const api = {
   cooldowns: async () => (await requestJSON<CooldownsResponse>('/api/cooldowns')).cooldowns,
   requests: async () => (await requestJSON<RequestsResponse>('/api/requests')).requests,
   config: () => requestJSON<ServiceConfig>('/api/config'),
+  quotaUsage: (query: URLSearchParams, signal?: AbortSignal) =>
+    requestJSON<QuotaUsageReport>(`/api/usage/quota?${query.toString()}`, signal ? { signal } : {}),
   usage: (query: URLSearchParams, signal: AbortSignal) =>
     requestJSON<UsageReport>(`/api/usage?${query.toString()}`, { signal }),
   usageRecords: (query: URLSearchParams, signal: AbortSignal) =>
@@ -276,22 +279,103 @@ export const api = {
     }),
 }
 
-// openAdminEvents 建立唯一的管理状态 SSE 连接
+export interface AdminEventsHandle {
+  close: () => void
+  restart: () => void
+}
+
+const eventSilenceLimitMS = 45_000
+
+// openAdminEvents 建立管理状态 SSE 连接；使用 fetch 流式读取以支持主动断流、假死看门狗与后台恢复探活
 export function openAdminEvents(
   onEvent: (event: AdminEvent) => void,
   onOpen: () => void,
-): EventSource {
-  const source = new EventSource('/api/events')
-  source.onopen = onOpen
-  source.onerror = () => {
-    void api
-      .session()
-      .then((session) => {
+  onClose: () => void,
+  onSilence: () => void,
+): AdminEventsHandle {
+  let controller = new AbortController()
+  let closed = false
+  let lastByteAt = Date.now()
+
+  const watchdog = window.setInterval(() => {
+    if (closed || document.visibilityState !== 'visible') return
+    if (Date.now() - lastByteAt > eventSilenceLimitMS) {
+      onSilence()
+      restart()
+    }
+  }, 5_000)
+
+  async function pump(signal: AbortSignal): Promise<void> {
+    const response = await fetch('/api/events', { signal, cache: 'no-store', credentials: 'same-origin' })
+    if (response.status === 401) {
+      void api.session().then((session) => {
         if (!session.authenticated) window.dispatchEvent(new Event('admin-session-expired'))
-      })
-      .catch(() => {})
+      }).catch(() => {})
+    }
+    if (!response.ok || !response.body) throw new Error(`events HTTP ${response.status}`)
+    lastByteAt = Date.now()
+    onOpen()
+    const reader = response.body.getReader()
+    const decoder = new TextDecoder()
+    let buffer = ''
+    for (;;) {
+      const { value, done } = await reader.read()
+      if (done) break
+      if (value && value.byteLength > 0) lastByteAt = Date.now()
+      buffer += decoder.decode(value, { stream: true })
+      let sep = buffer.indexOf('\n\n')
+      while (sep !== -1) {
+        const rawEvent = buffer.slice(0, sep)
+        buffer = buffer.slice(sep + 2)
+        for (const line of rawEvent.split('\n')) {
+          if (line.startsWith('data:')) {
+            const text = line.slice(5).trimStart()
+            if (text) onEvent(JSON.parse(text) as AdminEvent)
+          }
+        }
+        sep = buffer.indexOf('\n\n')
+      }
+    }
   }
-  source.onmessage = (message: MessageEvent<string>) =>
-    onEvent(JSON.parse(message.data) as AdminEvent)
-  return source
+
+  function start(): void {
+    controller = new AbortController()
+    const current = controller
+    pump(current.signal)
+      .catch(() => {})
+      .finally(() => {
+        if (!closed && controller === current) {
+          onClose()
+        }
+      })
+  }
+
+  function restart(): void {
+    if (closed) return
+    const previous = controller
+    onClose()
+    start()
+    previous.abort()
+  }
+
+  document.addEventListener('visibilitychange', onVisible)
+  window.addEventListener('online', restart)
+  function onVisible(): void {
+    if (document.visibilityState === 'visible') {
+      // 切回前台时立即重建连接，避免手机后台造成的半开 TCP 连接继续假活
+      restart()
+    }
+  }
+
+  start()
+  return {
+    close() {
+      closed = true
+      window.clearInterval(watchdog)
+      document.removeEventListener('visibilitychange', onVisible)
+      window.removeEventListener('online', restart)
+      controller.abort()
+    },
+    restart,
+  }
 }

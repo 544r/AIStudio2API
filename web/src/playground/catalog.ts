@@ -160,7 +160,7 @@ export function modelMatches(model: Model, id: string | undefined): boolean {
 export function isChatModel(model: Model): boolean {
   const capabilities = model.capabilities ?? {}
   return (
-    model.methods.includes('generateContent') &&
+    (model.methods ?? []).includes('generateContent') &&
     capabilities.speech_route !== true &&
     capabilities.music_route !== true &&
     capabilities.video_route !== true &&
