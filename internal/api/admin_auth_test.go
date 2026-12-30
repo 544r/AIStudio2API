@@ -108,3 +108,41 @@ func TestAdminLoginRateLimit(t *testing.T) {
 	}
 	authExchange(handler, "POST", "/api/auth/logout", "", login.Result().Cookies()[0])
 }
+
+// TestAdminLoginLimitUsesRealIP 验证经本机反代时按 X-Real-IP 分别限流，非回环直连忽略伪造头
+func TestAdminLoginLimitUsesRealIP(t *testing.T) {
+	auth := newAdminAuth(Config{AdminAuthEnabled: true, AdminUsername: "operator", AdminPassword: "test-password"})
+	handler := auth.handler(http.NotFoundHandler())
+	call := func(remote, realIP string) int {
+		r := httptest.NewRequest("POST", "http://localhost/api/auth/login", strings.NewReader(`{"username":"operator","password":"wrong"}`))
+		r.RemoteAddr = remote
+		r.Header.Set("Origin", "http://localhost")
+		r.Header.Set("Content-Type", "application/json")
+		if realIP != "" {
+			r.Header.Set("X-Real-IP", realIP)
+		}
+		w := httptest.NewRecorder()
+		handler.ServeHTTP(w, r)
+		return w.Code
+	}
+	for i := 0; i < 5; i++ {
+		if code := call("127.0.0.1:40000", "203.0.113.9"); code != 401 {
+			t.Fatalf("attempt %d: %d", i, code)
+		}
+	}
+	if code := call("127.0.0.1:40001", "203.0.113.9"); code != 429 {
+		t.Fatalf("same real IP should be limited, got %d", code)
+	}
+	if code := call("127.0.0.1:40002", "203.0.113.10"); code != 401 {
+		t.Fatalf("other real IP should not be limited, got %d", code)
+	}
+	if code := call("198.51.100.7:5000", "203.0.113.11"); code != 401 {
+		t.Fatalf("direct non-loopback should ignore X-Real-IP, got %d", code)
+	}
+	if _, ok := auth.attempts["203.0.113.11"]; ok {
+		t.Fatal("X-Real-IP from non-loopback peer must be ignored")
+	}
+	if _, ok := auth.attempts["198.51.100.7"]; !ok {
+		t.Fatal("direct peer address should be tracked")
+	}
+}

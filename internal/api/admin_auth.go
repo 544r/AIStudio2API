@@ -188,6 +188,22 @@ func (auth *adminAuth) status(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+// adminLoginPeer 返回登录限流使用的主机地址；请求来自本机反代（回环）时取 Nginx 写入的 X-Real-IP
+func adminLoginPeer(r *http.Request) string {
+	host, _, err := net.SplitHostPort(r.RemoteAddr)
+	if err != nil {
+		host = r.RemoteAddr
+	}
+	if ip := net.ParseIP(host); ip != nil && ip.IsLoopback() {
+		if real := strings.TrimSpace(r.Header.Get("X-Real-IP")); real != "" {
+			if parsed := net.ParseIP(real); parsed != nil {
+				return parsed.String()
+			}
+		}
+	}
+	return host
+}
+
 // login 验证管理员凭据并签发限时会话
 func (auth *adminAuth) login(w http.ResponseWriter, r *http.Request) {
 	if !auth.config.AdminAuthEnabled {
@@ -204,7 +220,7 @@ func (auth *adminAuth) login(w http.ResponseWriter, r *http.Request) {
 		writeAdminError(w, http.StatusBadRequest, "invalid_request", "Invalid login request")
 		return
 	}
-	peer, _, _ := net.SplitHostPort(r.RemoteAddr)
+	peer := adminLoginPeer(r)
 	now := time.Now()
 	auth.mu.Lock()
 	defer auth.mu.Unlock()
