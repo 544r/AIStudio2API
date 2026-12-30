@@ -42,18 +42,20 @@ function ptMidnightUTC(y: number, m: number, d: number): Date {
   return new Date(guess)
 }
 
+function shiftCalendarDay(y: number, m: number, d: number, delta: number): { y: number; m: number; d: number } {
+  const dt = new Date(Date.UTC(y, m - 1, d + delta))
+  return { y: dt.getUTCFullYear(), m: dt.getUTCMonth() + 1, d: dt.getUTCDate() }
+}
+
 function currentQuotaDay(now: Date): { from: Date; to: Date } {
   const { y, m, d } = ptParts(now)
   const start = ptMidnightUTC(y, m, d)
   if (now.getTime() < start.getTime()) {
-    const prev = new Date(Date.UTC(y, m - 1, d - 1))
-    const pp = ptParts(prev)
-    const prevStart = ptMidnightUTC(pp.y, pp.m, pp.d)
-    return { from: prevStart, to: start }
+    const prev = shiftCalendarDay(y, m, d, -1)
+    return { from: ptMidnightUTC(prev.y, prev.m, prev.d), to: start }
   }
-  const next = new Date(Date.UTC(y, m - 1, d + 1))
-  const np = ptParts(next)
-  return { from: start, to: ptMidnightUTC(np.y, np.m, np.d) }
+  const next = shiftCalendarDay(y, m, d, 1)
+  return { from: start, to: ptMidnightUTC(next.y, next.m, next.d) }
 }
 
 const { cooldowns } = useConsole()
